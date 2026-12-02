@@ -25,15 +25,13 @@ jobs:
         php-version: 8.4
         tools: composer:v2
 
-    # Non-blocking: vulnerabilities are reported as a warning annotation and in
-    # the job summary, but never fail the check.
-    - name: Audit Composer dependencies (warn only)
+    - name: Audit Composer dependencies
       run: |
         status=0
         composer audit --locked --abandoned=report --no-interaction > composer-audit.txt 2>&1 || status=$?
         cat composer-audit.txt
         if [ "$status" -ne 0 ]; then
-          echo "::warning title=Composer audit::composer audit reported security advisories or abandoned packages (exit code $status). See the job summary for details."
+          echo "::error title=Composer audit::composer audit exited with code $status. See the job summary for details."
           {
             echo "### ⚠️ composer audit found issues"
             echo
@@ -42,4 +40,4 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
         fi
-        exit 0
+        exit "$status"
