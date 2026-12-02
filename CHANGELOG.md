@@ -2,6 +2,7 @@
 
 ## Version 4.4.1
 - Sanitizing logs and output
+- Add composer audit to pipeline and upgrade vulnerable packages 
 
 ## Version 4.4.0
 - Upgrade Stripe PHP from v10 to 23.1.0. The connector continues to send Stripe API requests using version `2019-08-14` by default. Set `STRIPE_USE_LEGACY_API=false` to send connector requests using `2026-11-18.endive`. Test payment, refund, payout, and onboarding flows before upgrading.
