@@ -1,6 +1,7 @@
 # Changelog
 
 ## Version 4.4.1
+- Make payout creation retries idempotent by reusing the same Stripe key after ambiguous failures.
 - Sanitizing logs and output
 - Add composer audit to pipeline and upgrade vulnerable packages 
 
