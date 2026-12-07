@@ -2,12 +2,13 @@
 
 ## Version 4.4.1
 - Make payout creation retries idempotent by reusing the same Stripe key after ambiguous failures.
+- Sanitizing logs and output
+- Add composer audit to pipeline and upgrade vulnerable packages 
 - Keep captured payments mapped when Mirakl validation rejects them, so refunds and disputes are still processed, the charge cannot be displaced by a replacement payment, and the stuck payment is reported for manual remediation.
 
 ## Version 4.4.0
 - Upgrade Stripe PHP from v10 to 23.1.0. The connector continues to send Stripe API requests using version `2019-08-14` by default. Set `STRIPE_USE_LEGACY_API=false` to send connector requests using `2026-11-18.endive`. Test payment, refund, payout, and onboarding flows before upgrading.
 - Include refunded taxes in tax-excluded Stripe refunds and reconcile tax-split reversal shortfalls safely.
-
 ## Version 4.3.9
 - Remove sensitive Stripe links from logs and make onboarding refresh tokens single-use with a 24-hour expiry.
 - Update Stripe PHP SDK to fix compromised CA certificates
