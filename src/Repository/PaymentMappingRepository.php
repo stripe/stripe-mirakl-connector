@@ -44,8 +44,10 @@ class PaymentMappingRepository extends ServiceEntityRepository implements Logger
      * Returns the existing mapping when the commercial order is already mapped;
      * otherwise returns null after creating the supplied mapping.
      */
-    public function persistIfCommercialOrderIsUnmapped(PaymentMapping $paymentMapping): ?PaymentMapping
-    {
+    public function persistIfCommercialOrderIsUnmapped(
+        PaymentMapping $paymentMapping,
+        ?bool $isPriorChargeCaptured
+    ): ?PaymentMapping {
         $commercialOrderId = $paymentMapping->getMiraklCommercialOrderId();
         if (null === $commercialOrderId) {
             throw new \InvalidArgumentException('A commercial order ID is required to create a payment mapping.');
@@ -65,13 +67,32 @@ class PaymentMappingRepository extends ServiceEntityRepository implements Logger
             $existingMapping = $this->findOneByMiraklCommercialOrderId($commercialOrderId);
             if (null !== $existingMapping) {
                 $reason = $existingMapping->getStatusReason() ?? '';
+                $isRejected = PaymentMapping::CANCELED === $existingMapping->getStatus()
+                    && str_starts_with($reason, PaymentMapping::INVALID_PAYMENT_REASON_PREFIX);
                 if (
                     PaymentMapping::FAILED === $existingMapping->getStatus()
-                    || (
-                        PaymentMapping::CANCELED === $existingMapping->getStatus()
-                        && str_starts_with($reason, PaymentMapping::INVALID_PAYMENT_REASON_PREFIX)
-                    )
+                    || $isRejected
                 ) {
+                    if (
+                        $isRejected
+                        && (null === $isPriorChargeCaptured || $isPriorChargeCaptured)
+                    ) {
+                        // Older releases could mark captured charges as rejected. Keep
+                        // their mapping instead of orphaning the charge when a new
+                        // payment arrives. Without a verifier, fail closed.
+                        if (true === $isPriorChargeCaptured) {
+                            $existingMapping->setStatus(PaymentMapping::CAPTURED);
+                            $existingMapping->setStatusReason(
+                                PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX.' '.
+                                ltrim(substr($reason, strlen(PaymentMapping::INVALID_PAYMENT_REASON_PREFIX)))
+                            );
+                            $this->getEntityManager()->flush();
+                        }
+                        $connection->commit();
+
+                        return $existingMapping;
+                    }
+
                     $rejectedChargeId = $existingMapping->getStripeChargeId();
                     $existingMapping->setStripeChargeId($paymentMapping->getStripeChargeId());
                     $existingMapping->setStripeAmount($paymentMapping->getStripeAmount());
@@ -88,7 +109,7 @@ class PaymentMappingRepository extends ServiceEntityRepository implements Logger
                     return null;
                 }
 
-                $connection->rollBack();
+                $connection->commit();
 
                 return $existingMapping;
             }

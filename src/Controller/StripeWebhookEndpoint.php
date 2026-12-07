@@ -13,6 +13,7 @@ use OpenApi\Attributes as OA;
 use Psr\Log\LoggerAwareInterface;
 use Psr\Log\LoggerAwareTrait;
 use Stripe\Event;
+use Stripe\Exception\InvalidRequestException;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -325,7 +326,24 @@ class StripeWebhookEndpoint extends AbstractController implements LoggerAwareInt
             $paymentMapping->setStatus($status);
             $paymentMapping->setMiraklCommercialOrderId($miraklCommercialOrderId);
 
-            $existingForOrder = $this->paymentMappingRepository->persistIfCommercialOrderIsUnmapped($paymentMapping);
+            // Verify an older rejected payment before acquiring the repository's
+            // per-order advisory lock. Stripe retries must not hold that lock open.
+            $existingMapping = $this->paymentMappingRepository->findOneByMiraklCommercialOrderId($miraklCommercialOrderId);
+            $isPriorChargeCaptured = null;
+            if (
+                null !== $existingMapping
+                && PaymentMapping::CANCELED === $existingMapping->getStatus()
+                && str_starts_with(
+                    $existingMapping->getStatusReason() ?? '',
+                    PaymentMapping::INVALID_PAYMENT_REASON_PREFIX
+                )
+            ) {
+                $isPriorChargeCaptured = $this->isMappedPaymentCaptured($existingMapping);
+            }
+            $existingForOrder = $this->paymentMappingRepository->persistIfCommercialOrderIsUnmapped(
+                $paymentMapping,
+                $isPriorChargeCaptured
+            );
             if (null !== $existingForOrder) {
                 $this->logger->info(sprintf(
                     'Ignoring event: payment mapping already exists for commercial order %s (existing charge: %s, event charge: %s)',
@@ -385,6 +403,14 @@ class StripeWebhookEndpoint extends AbstractController implements LoggerAwareInt
             } elseif (
                 PaymentMapping::CAPTURED === $status
                 && (PaymentMapping::CAPTURED !== $previousStatus || PaymentMapping::CAPTURED === $eventStatus)
+                && !str_starts_with(
+                    $previousStatusReason ?? '',
+                    PaymentMapping::INVALID_PAYMENT_REASON_PREFIX
+                )
+                && !str_starts_with(
+                    $previousStatusReason ?? '',
+                    PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX
+                )
             ) {
                 $paymentMapping->setStatusReason(null);
             }
@@ -419,6 +445,55 @@ class StripeWebhookEndpoint extends AbstractController implements LoggerAwareInt
         $this->logger->info(sprintf('Payout %s marked as failed: %s', $stripePayoutId, $statusReason));
 
         return 'Payout status updated to failed.';
+    }
+
+    private function isMappedPaymentCaptured(PaymentMapping $paymentMapping): ?bool
+    {
+        try {
+            $paymentId = $paymentMapping->getStripeChargeId();
+            if (str_starts_with($paymentId, 'pi_')) {
+                $paymentIntent = $this->stripeClient->paymentIntentRetrieve($paymentId);
+                if ('succeeded' === $paymentIntent->status) {
+                    return true;
+                }
+
+                $charge = $this->stripeClient->resolveChargeFromPaymentIntent($paymentIntent);
+            } else {
+                $charge = $this->stripeClient->resolveCharge($paymentId);
+            }
+
+            // No Charge exists for this payment, so no money was ever captured.
+            if (null === $charge) {
+                return false;
+            }
+
+            return (bool) ($charge->captured ?? false);
+        } catch (\Throwable $exception) {
+            // The payment no longer exists on Stripe: there is nothing to protect,
+            // so the mapping may be replaced by the new payment.
+            if ($this->isMissingStripeResource($exception)) {
+                return false;
+            }
+
+            $this->logger->warning('Could not verify whether a rejected mapped payment was captured; keeping its mapping.', [
+                'payment_mapping_id' => $paymentMapping->getId(),
+                'stripe_payment_id' => $paymentMapping->getStripeChargeId(),
+                'error' => $exception->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    private function isMissingStripeResource(\Throwable $exception): bool
+    {
+        if (!$exception instanceof InvalidRequestException) {
+            return false;
+        }
+
+        return 404 === $exception->getHttpStatus()
+            || 404 === $exception->getCode()
+            || 'resource_missing' === ($exception->getError()?->code);
     }
 
     /**

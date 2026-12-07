@@ -74,6 +74,26 @@ class PaymentValidationCommand extends Command implements LoggerAwareInterface
             !$this->pa01AfterCapture ? [PaymentMapping::CAPTURED, PaymentMapping::TO_CAPTURE] : [PaymentMapping::CAPTURED]
         );
 
+        // Captured payments rejected by validation require manual remediation
+        // (typically a refund). Do not send them through the same failing check
+        // on every cron run, but keep the stuck payment visible in recurring logs.
+        foreach ($paymentMappings as $commercialId => $paymentMapping) {
+            if (
+                PaymentMapping::CAPTURED === $paymentMapping->getStatus()
+                && str_starts_with(
+                    $paymentMapping->getStatusReason() ?? '',
+                    PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX
+                )
+            ) {
+                $this->logger->error('Captured payment remains rejected and requires manual remediation (refund the charge, then clear the payment mapping status reason to resume validation).', [
+                    'commercial_id' => $commercialId,
+                    'charge_id' => $paymentMapping->getStripeChargeId(),
+                    'reason' => $paymentMapping->getStatusReason(),
+                ]);
+                unset($paymentMappings[$commercialId]);
+            }
+        }
+
         // Keep orders with a payment mapping and vice versa
         $readyForValidation = array_intersect_key($ordersByCommercialId, $paymentMappings);
         $paymentMappings = array_intersect_key($paymentMappings, $readyForValidation);

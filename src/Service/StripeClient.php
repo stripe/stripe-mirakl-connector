@@ -343,6 +343,33 @@ class StripeClient
         return $this->client->charges->retrieve($stripeChargeId);
     }
 
+    /** Resolve a stored Charge or PaymentIntent identifier to its latest Charge. */
+    public function resolveCharge(string $paymentId): ?Charge
+    {
+        if (!str_starts_with($paymentId, 'pi_')) {
+            return $this->chargeRetrieve($paymentId);
+        }
+
+        return $this->resolveChargeFromPaymentIntent($this->paymentIntentRetrieve($paymentId));
+    }
+
+    /**
+     * Resolve the latest Charge of an already retrieved PaymentIntent, so callers
+     * that need both do not retrieve the PaymentIntent twice.
+     */
+    public function resolveChargeFromPaymentIntent(PaymentIntent $paymentIntent): ?Charge
+    {
+        $latestCharge = $paymentIntent->latest_charge ?? null;
+        if ($latestCharge instanceof Charge) {
+            return $latestCharge;
+        }
+        if (is_string($latestCharge) && '' !== $latestCharge) {
+            return $this->chargeRetrieve($latestCharge);
+        }
+
+        return null;
+    }
+
     // Refund
     public function refundRetrieve(string $stripeRefundId): Refund
     {

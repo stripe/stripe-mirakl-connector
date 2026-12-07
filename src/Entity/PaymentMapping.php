@@ -19,6 +19,7 @@ class PaymentMapping
     public const CAPTURE_FAILED = 'capture_failed';
     public const CANCEL_FAILED = 'cancel_failed';
     public const INVALID_PAYMENT_REASON_PREFIX = 'Rejected during Mirakl payment validation:';
+    public const CAPTURED_INVALID_PAYMENT_REASON_PREFIX = 'Captured payment rejected during Mirakl payment validation:';
 
     #[Id]
     #[GeneratedValue]

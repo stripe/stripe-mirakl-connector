@@ -13,7 +13,6 @@ use App\Service\StripeClient;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use Stripe\Charge;
-use Stripe\PaymentIntent;
 
 class ValidateMiraklOrderHandlerTest extends TestCase
 {
@@ -49,7 +48,7 @@ class ValidateMiraklOrderHandlerTest extends TestCase
             'disputed' => false,
         ]);
         $this->stripeClient
-            ->method('chargeRetrieve')
+            ->method('resolveCharge')
             ->willReturnCallback(fn () => $this->charge);
 
         $this->handler = new ValidateMiraklOrderHandler(
@@ -96,12 +95,9 @@ class ValidateMiraklOrderHandlerTest extends TestCase
 
         $this->stripeClient
             ->expects($this->once())
-            ->method('paymentIntentRetrieve')
+            ->method('resolveCharge')
             ->with('pi_valid')
-            ->willReturn(PaymentIntent::constructFrom([
-                'id' => 'pi_valid',
-                'latest_charge' => 'ch_valid',
-            ]));
+            ->willReturn($this->charge);
 
         $this
             ->miraklClient
@@ -412,7 +408,7 @@ class ValidateMiraklOrderHandlerTest extends TestCase
         $this->assertSame(PaymentMapping::CAPTURED, $detached->getStatus());
         $this->assertSame(PaymentMapping::CAPTURED, $managed->getStatus());
         $this->assertStringStartsWith(
-            PaymentMapping::INVALID_PAYMENT_REASON_PREFIX,
+            PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX,
             (string) $managed->getStatusReason()
         );
     }
@@ -449,7 +445,7 @@ class ValidateMiraklOrderHandlerTest extends TestCase
 
         $this->assertSame(PaymentMapping::CAPTURED, $mapping->getStatus());
         $this->assertStringStartsWith(
-            PaymentMapping::INVALID_PAYMENT_REASON_PREFIX,
+            PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX,
             (string) $mapping->getStatusReason()
         );
     }

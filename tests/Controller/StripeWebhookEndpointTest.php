@@ -976,7 +976,7 @@ class StripeWebhookEndpointTest extends WebTestCase
      */
     public function testRedeliveredChargeReplacesRejectedMapping(): void
     {
-        $existingChargeId = 'ch_rejected';
+        $existingChargeId = StripeMock::CHARGE_STATUS_AUTHORIZED;
         $newChargeId = StripeMock::CHARGE_BASIC;
         $orderId = MiraklMock::ORDER_BASIC;
 
@@ -1017,7 +1017,7 @@ class StripeWebhookEndpointTest extends WebTestCase
             $orderId,
             $chargeId,
             true,
-            PaymentMapping::INVALID_PAYMENT_REASON_PREFIX.' Stripe and Mirakl currencies differ.'
+            PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX.' Stripe and Mirakl currencies differ.'
         );
 
         $response = $this->executeOperatorRequest(<<<PAYLOAD
@@ -1121,7 +1121,7 @@ class StripeWebhookEndpointTest extends WebTestCase
         $mapping = $this->paymentMappingRepository->findOneByStripeChargeId($originalChargeId);
         $this->assertSame(PaymentMapping::CAPTURED, $mapping->getStatus());
         $this->assertStringStartsWith(
-            PaymentMapping::INVALID_PAYMENT_REASON_PREFIX,
+            PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX,
             (string) $mapping->getStatusReason()
         );
 
@@ -1162,7 +1162,7 @@ class StripeWebhookEndpointTest extends WebTestCase
     {
         $chargeId = 'ch_captured_stale_event';
         $orderId = MiraklMock::ORDER_BASIC;
-        $reason = PaymentMapping::INVALID_PAYMENT_REASON_PREFIX.' Stripe and Mirakl currencies differ.';
+        $reason = PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX.' Stripe and Mirakl currencies differ.';
         $mapping = $this->mockPaymentMapping($orderId, $chargeId, true, $reason);
 
         $response = $this->executeOperatorRequest(<<<PAYLOAD
@@ -1175,6 +1175,38 @@ class StripeWebhookEndpointTest extends WebTestCase
                     "metadata": {"$this->paymentKey": "$orderId"},
                     "status": "succeeded",
                     "captured": false,
+                    "amount": 200,
+                    "amount_refunded": 0
+                }
+            }
+        }
+        PAYLOAD);
+
+        $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
+        $this->assertSame('Payment mapping updated.', $response->getContent());
+        $this->assertSame(PaymentMapping::CAPTURED, $mapping->getStatus());
+        $this->assertSame($reason, $mapping->getStatusReason());
+    }
+
+    public function testCapturedEventKeepsCapturedRejectionReason(): void
+    {
+        // The reason is the operator's only marker that this captured payment needs
+        // manual remediation, so a later captured event must not clear it.
+        $chargeId = 'ch_captured_rejected_event';
+        $orderId = MiraklMock::ORDER_BASIC;
+        $reason = PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX.' Stripe and Mirakl currencies differ.';
+        $mapping = $this->mockPaymentMapping($orderId, $chargeId, true, $reason);
+
+        $response = $this->executeOperatorRequest(<<<PAYLOAD
+        {
+            "type": "charge.updated",
+            "data": {
+                "object": {
+                    "id": "$chargeId",
+                    "object": "charge",
+                    "metadata": {"$this->paymentKey": "$orderId"},
+                    "status": "succeeded",
+                    "captured": true,
                     "amount": 200,
                     "amount_refunded": 0
                 }
