@@ -56,7 +56,7 @@ class PaymentMappingRepositoryTest extends KernelTestCase
             ->setStripeChargeId('ch_new')
             ->setStripeAmount(100);
 
-        $existingMapping = $this->repo->persistIfCommercialOrderIsUnmapped($mapping);
+        $existingMapping = $this->repo->persistIfCommercialOrderIsUnmapped($mapping, null);
 
         $this->assertNull($existingMapping);
 
@@ -75,11 +75,85 @@ class PaymentMappingRepositoryTest extends KernelTestCase
             ->setStripeChargeId('ch_candidate')
             ->setStripeAmount(200);
 
-        $result = $this->repo->persistIfCommercialOrderIsUnmapped($candidateMapping);
+        $result = $this->repo->persistIfCommercialOrderIsUnmapped($candidateMapping, null);
 
         $this->assertNotNull($result);
         $this->assertSame($existingMapping->getId(), $result->getId());
         $this->assertNull($this->repo->findOneByStripeChargeId('ch_candidate'));
+    }
+
+    public function testCapturedMappingWithValidationReasonCannotBeReplaced(): void
+    {
+        $captured = $this->createMapping('order_captured', 'ch_captured', PaymentMapping::CAPTURED);
+        $captured->setStatusReason(
+            PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX.' Stripe and Mirakl currencies differ.'
+        );
+        $this->repo->flush();
+
+        $candidate = (new PaymentMapping())
+            ->setMiraklCommercialOrderId('order_captured')
+            ->setStripeChargeId('ch_replacement')
+            ->setStripeAmount(200)
+            ->setStatus(PaymentMapping::TO_CAPTURE);
+
+        $result = $this->repo->persistIfCommercialOrderIsUnmapped($candidate, null);
+
+        $this->assertNotNull($result);
+        $this->assertSame($captured->getId(), $result->getId());
+        $this->assertSame('ch_captured', $result->getStripeChargeId());
+        $this->assertNull($this->repo->findOneByStripeChargeId('ch_replacement'));
+    }
+
+    public function testRejectedMappingIsKeptAndPromotedWhenPriorChargeIsCaptured(): void
+    {
+        $rejected = $this->createMapping('order_rejected_captured', 'ch_rejected_captured', PaymentMapping::CANCELED);
+        $rejected->setStatusReason(
+            PaymentMapping::INVALID_PAYMENT_REASON_PREFIX.' Stripe and Mirakl currencies differ.'
+        );
+        $this->repo->flush();
+
+        $candidate = (new PaymentMapping())
+            ->setMiraklCommercialOrderId('order_rejected_captured')
+            ->setStripeChargeId('ch_replacement_captured')
+            ->setStripeAmount(200)
+            ->setStatus(PaymentMapping::TO_CAPTURE);
+
+        $result = $this->repo->persistIfCommercialOrderIsUnmapped($candidate, true);
+
+        $this->assertNotNull($result);
+        $this->assertSame($rejected->getId(), $result->getId());
+        $this->assertSame('ch_rejected_captured', $result->getStripeChargeId());
+        $this->assertSame(PaymentMapping::CAPTURED, $result->getStatus());
+        $this->assertSame(
+            PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX.' Stripe and Mirakl currencies differ.',
+            $result->getStatusReason()
+        );
+        $this->assertNull($this->repo->findOneByStripeChargeId('ch_replacement_captured'));
+    }
+
+    public function testRejectedMappingIsReplacedWhenPriorChargeIsNotCaptured(): void
+    {
+        $rejected = $this->createMapping('order_rejected_uncaptured', 'ch_rejected_uncaptured', PaymentMapping::CANCELED);
+        $rejected->setStatusReason(
+            PaymentMapping::INVALID_PAYMENT_REASON_PREFIX.' Stripe payment is not sufficient or usable.'
+        );
+        $this->repo->flush();
+
+        $candidate = (new PaymentMapping())
+            ->setMiraklCommercialOrderId('order_rejected_uncaptured')
+            ->setStripeChargeId('ch_replacement_uncaptured')
+            ->setStripeAmount(200)
+            ->setStatus(PaymentMapping::TO_CAPTURE);
+
+        $result = $this->repo->persistIfCommercialOrderIsUnmapped($candidate, false);
+
+        $this->assertNull($result);
+        $replacement = $this->repo->findOneByStripeChargeId('ch_replacement_uncaptured');
+        $this->assertNotNull($replacement);
+        $this->assertSame($rejected->getId(), $replacement->getId());
+        $this->assertSame(PaymentMapping::TO_CAPTURE, $replacement->getStatus());
+        $this->assertStringContainsString('ch_rejected_uncaptured', (string) $replacement->getStatusReason());
+        $this->assertNull($this->repo->findOneByStripeChargeId('ch_rejected_uncaptured'));
     }
 
     public function testPersistIfCommercialOrderIsUnmappedRequiresCommercialOrderId(): void
@@ -91,7 +165,7 @@ class PaymentMappingRepositoryTest extends KernelTestCase
 
         $this->expectException(\InvalidArgumentException::class);
 
-        $this->repo->persistIfCommercialOrderIsUnmapped($mapping);
+        $this->repo->persistIfCommercialOrderIsUnmapped($mapping, null);
     }
 
     // -----------------------------------------------------------------------

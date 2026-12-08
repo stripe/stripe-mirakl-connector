@@ -142,6 +142,53 @@ class PaymentValidationCommandTest extends KernelTestCase
         $this->assertCount(0, $this->cancelReceiver->getSent());
     }
 
+    public function testPendingValidationSkipsCapturedPaymentRejectedAfterCapture(): void
+    {
+        // A captured payment rejected by validation needs manual remediation and must
+        // not be sent through the same failing check on every cron run.
+        $mapping = $this->mockPaymentMapping(
+            MiraklMock::ORDER_COMMERCIAL_NONE_VALIDATED,
+            StripeMock::CHARGE_STATUS_CAPTURED,
+            12345,
+            PaymentMapping::CAPTURED
+        );
+        $mapping->setStatusReason(
+            PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX.' Stripe and Mirakl currencies differ.'
+        );
+        $this->paymentMappingRepository->flush();
+
+        $this->executeCommand();
+
+        $this->assertCount(0, $this->validateReceiver->getSent());
+        $this->assertCount(0, $this->captureReceiver->getSent());
+        $this->assertCount(0, $this->cancelReceiver->getSent());
+    }
+
+    public function testPendingValidationStillValidatesMappingRejectedBeforeCapture(): void
+    {
+        // Legacy rows rejected while the charge was still uncaptured keep the
+        // uncaptured prefix. Once captured they must be validated again so a
+        // transient rejection does not strand the order.
+        $mapping = $this->mockPaymentMapping(
+            MiraklMock::ORDER_COMMERCIAL_NONE_VALIDATED,
+            StripeMock::CHARGE_STATUS_CAPTURED,
+            12345,
+            PaymentMapping::CAPTURED
+        );
+        $mapping->setStatusReason(
+            PaymentMapping::INVALID_PAYMENT_REASON_PREFIX.' Stripe payment is not sufficient or usable.'
+        );
+        $this->paymentMappingRepository->flush();
+
+        $this->executeCommand();
+
+        $this->assertCount(1, $messages = $this->validateReceiver->getSent());
+        $this->assertArrayHasKey(
+            MiraklMock::ORDER_COMMERCIAL_NONE_VALIDATED,
+            $messages[0]->getMessage()->getPaymentMappings()
+        );
+    }
+
     public function testCaptureForNonExistingOrder()
     {
         // 1 payment mapped to an order not created yet

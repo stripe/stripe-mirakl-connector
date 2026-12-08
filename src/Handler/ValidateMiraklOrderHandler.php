@@ -83,6 +83,7 @@ class ValidateMiraklOrderHandler implements LoggerAwareInterface
 
             return false;
         }
+        $chargeCaptured = (bool) ($charge->captured ?? false);
 
         $firstOrder = current($orders);
         if (false === $firstOrder) {
@@ -104,7 +105,11 @@ class ValidateMiraklOrderHandler implements LoggerAwareInterface
                 'mirakl_currency' => $miraklCurrency,
             ]);
 
-            $this->markPaymentRejected($paymentMapping, 'Stripe and Mirakl currencies differ.');
+            $this->markPaymentRejected(
+                $paymentMapping,
+                'Stripe and Mirakl currencies differ.',
+                $chargeCaptured
+            );
 
             return false;
         }
@@ -113,7 +118,11 @@ class ValidateMiraklOrderHandler implements LoggerAwareInterface
         foreach ($orders as $order) {
             $orderCurrency = strtolower((string) $order->getCurrency());
             if ($orderCurrency !== $miraklCurrency) {
-                $this->markPaymentRejected($paymentMapping, 'Mirakl pending debits have mixed currencies.');
+                $this->markPaymentRejected(
+                    $paymentMapping,
+                    'Mirakl pending debits have mixed currencies.',
+                    $chargeCaptured
+                );
                 return false;
             }
             try {
@@ -127,7 +136,11 @@ class ValidateMiraklOrderHandler implements LoggerAwareInterface
                     'commercial_id' => $commercialId,
                     'error' => $e->getMessage(),
                 ]);
-                $this->markPaymentRejected($paymentMapping, $e->getMessage());
+                $this->markPaymentRejected(
+                    $paymentMapping,
+                    $e->getMessage(),
+                    $chargeCaptured
+                );
 
                 return false;
             }
@@ -157,20 +170,42 @@ class ValidateMiraklOrderHandler implements LoggerAwareInterface
                 'disputed' => $disputed,
             ]);
 
-            $this->markPaymentRejected($paymentMapping, 'Stripe payment is not sufficient or usable.');
+            $this->markPaymentRejected(
+                $paymentMapping,
+                'Stripe payment is not sufficient or usable.',
+                $chargeCaptured
+            );
 
             return false;
         }
 
         $paymentMapping->setStripeAmount($chargeAmount);
         $paymentMapping->setStripeCurrency($stripeCurrency);
+        if (str_starts_with(
+            $paymentMapping->getStatusReason() ?? '',
+            PaymentMapping::INVALID_PAYMENT_REASON_PREFIX
+        )) {
+            $paymentMapping->setStatusReason(null);
+        }
         $this->persistChanges($paymentMapping);
 
         return true;
     }
 
-    private function markPaymentRejected(PaymentMapping $paymentMapping, string $reason): void
+    private function markPaymentRejected(PaymentMapping $paymentMapping, string $reason, bool $chargeCaptured): void
     {
+        // A captured charge has already moved money. Keep it mapped and visible to
+        // subsequent Stripe events so refunds and disputes can still be processed.
+        // The rejection reason is useful for diagnosis, but must not make the
+        // mapping eligible for replacement or cause the webhook to ignore it.
+        if ($chargeCaptured || PaymentMapping::CAPTURED === $paymentMapping->getStatus()) {
+            $paymentMapping->setStatus(PaymentMapping::CAPTURED);
+            $paymentMapping->setStatusReason(PaymentMapping::CAPTURED_INVALID_PAYMENT_REASON_PREFIX.' '.$reason);
+            $this->persistChanges($paymentMapping);
+
+            return;
+        }
+
         $paymentMapping->setStatus(PaymentMapping::CANCELED);
         $paymentMapping->setStatusReason(PaymentMapping::INVALID_PAYMENT_REASON_PREFIX.' '.$reason);
         $this->persistChanges($paymentMapping);
@@ -199,22 +234,15 @@ class ValidateMiraklOrderHandler implements LoggerAwareInterface
 
     private function retrieveCurrentCharge(PaymentMapping $paymentMapping): \Stripe\Charge
     {
-        $paymentId = $paymentMapping->getStripeChargeId();
-        if (!str_starts_with($paymentId, 'pi_')) {
-            return $this->stripeClient->chargeRetrieve($paymentId);
+        $charge = $this->stripeClient->resolveCharge($paymentMapping->getStripeChargeId());
+        if (null === $charge) {
+            throw new \RuntimeException(sprintf(
+                'Payment %s has no latest Charge.',
+                $paymentMapping->getStripeChargeId()
+            ));
         }
 
-        $paymentIntent = $this->stripeClient->paymentIntentRetrieve($paymentId);
-        $latestCharge = $paymentIntent->latest_charge ?? null;
-        if ($latestCharge instanceof \Stripe\Charge) {
-            return $latestCharge;
-        }
-
-        if (is_string($latestCharge) && '' !== $latestCharge) {
-            return $this->stripeClient->chargeRetrieve($latestCharge);
-        }
-
-        throw new \RuntimeException(sprintf('PaymentIntent %s has no latest Charge.', $paymentId));
+        return $charge;
     }
 
 }

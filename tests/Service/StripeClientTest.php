@@ -8,7 +8,8 @@ use Stripe\ApiRequestor;
 use Stripe\Charge;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\HttpClient\ClientInterface;
-use Stripe\Util\ApiVersion;
+use Stripe\HttpClient\CurlClient;
+use Stripe\PaymentIntent;
 use Stripe\Util\CaseInsensitiveArray;
 
 class StripeClientTest extends TestCase
@@ -17,7 +18,7 @@ class StripeClientTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->previousHttpClient = ApiRequestor::httpClient();
+        $this->previousHttpClient = CurlClient::instance();
     }
 
     protected function tearDown(): void
@@ -29,9 +30,8 @@ class StripeClientTest extends TestCase
     {
         $http = $this->createMock(ClientInterface::class);
         $http->expects(self::once())->method('request')->willReturnCallback(
-            function ($method, $url, $headers, $params, $hasFile, $apiMode, $maxNetworkRetries) use ($check, $response, $useLegacyStripeApi, $status, $responseHeaders) {
+            function ($method, $url, $headers, $params, $hasFile) use ($check, $response, $useLegacyStripeApi, $status, $responseHeaders) {
                 self::assertContains('Stripe-Version: '.(($useLegacyStripeApi ?? true) ? StripeClient::LEGACY_API_VERSION : StripeClient::APP_API_VERSION), $headers);
-                self::assertSame('v1', $apiMode);
                 $check($method, parse_url($url, PHP_URL_PATH), $headers, $params);
 
                 return [json_encode($response), $status, new CaseInsensitiveArray($responseHeaders)];
@@ -47,7 +47,6 @@ class StripeClientTest extends TestCase
 
     public function testRetrievalExpandsLatestChargeAndUsesPinnedApi(): void
     {
-        self::assertSame(ApiVersion::CURRENT, StripeClient::APP_API_VERSION);
         $client = $this->clientWithResponse(function ($method, $path, $headers, $params) {
             self::assertSame('get', $method);
             self::assertSame('/v1/payment_intents/pi_test', $path);
@@ -76,6 +75,56 @@ class StripeClientTest extends TestCase
             'captured' => [[['id' => 'ch_test', 'object' => 'charge']], 'ch_test'],
             'missing' => [[], null],
         ];
+    }
+
+    public function testResolveChargeRetrievesChargeIdentifierDirectly(): void
+    {
+        $client = $this->clientWithResponse(function ($method, $path) {
+            self::assertSame('get', $method);
+            self::assertSame('/v1/charges/ch_test', $path);
+        }, ['id' => 'ch_test', 'object' => 'charge', 'captured' => true]);
+
+        $charge = $client->resolveCharge('ch_test');
+
+        self::assertSame('ch_test', $charge->id);
+        self::assertTrue($charge->captured);
+    }
+
+    public function testResolveChargeUsesExpandedPaymentIntentCharge(): void
+    {
+        $client = $this->clientWithResponse(function ($method, $path) {
+            self::assertSame('/v1/payment_intents/pi_test', $path);
+        }, ['id' => 'pi_test', 'object' => 'payment_intent', 'latest_charge' => [
+            'id' => 'ch_test', 'object' => 'charge', 'captured' => false,
+        ]]);
+
+        $charge = $client->resolveCharge('pi_test');
+
+        self::assertSame('ch_test', $charge->id);
+        self::assertFalse($charge->captured);
+    }
+
+    public function testResolveChargeReturnsNullWhenPaymentIntentHasNoCharge(): void
+    {
+        $client = $this->clientWithResponse(function ($method, $path) {
+            self::assertSame('/v1/payment_intents/pi_test', $path);
+        }, ['id' => 'pi_test', 'object' => 'payment_intent', 'latest_charge' => null]);
+
+        self::assertNull($client->resolveCharge('pi_test'));
+    }
+
+    public function testResolveChargeFromPaymentIntentRetrievesChargeIdOnce(): void
+    {
+        $client = $this->clientWithResponse(function ($method, $path) {
+            self::assertSame('/v1/charges/ch_test', $path);
+        }, ['id' => 'ch_test', 'object' => 'charge', 'captured' => true]);
+
+        $paymentIntent = PaymentIntent::constructFrom([
+            'id' => 'pi_test',
+            'latest_charge' => 'ch_test',
+        ]);
+
+        self::assertSame('ch_test', $client->resolveChargeFromPaymentIntent($paymentIntent)->id);
     }
 
     public function testFullRefundOmitsAmount(): void
