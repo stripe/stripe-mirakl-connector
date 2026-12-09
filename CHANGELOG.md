@@ -1,5 +1,8 @@
 # Changelog
 
+## Version 4.4.2
+- Harden docker example: stop publishing the database port
+
 ## Version 4.4.1
 - Make payout creation retries idempotent by reusing the same Stripe key after ambiguous failures.
 - Sanitizing logs and output
