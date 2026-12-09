@@ -4,6 +4,8 @@ services:
     # The database is intentionally NOT published to the host: only the other
     # services on the compose network need to reach it. If you really need host
     # access (e.g. for debugging), bind to loopback only: "127.0.0.1:54320:5432"
+    #ports:
+    # - "54320:5432"
     environment:
       POSTGRES_DB: symfony
       POSTGRES_USER: symfony
