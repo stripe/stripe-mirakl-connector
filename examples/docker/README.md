@@ -18,6 +18,10 @@ Some examples of tasks required to complete the configuration for production:
 2. From the [examples/docker](./) folder, run `make install` to start the application.
 3. If you are starting the application for the first time, run `make db-install` to set up the database.
 
+> **Security:** this sample is meant for local development. It uses default database credentials (`symfony:symfony`) and does not publish the PostgreSQL port to the host.
+> The database also stores the Symfony Messenger queues that drive Stripe captures, transfers, refunds and payouts, so anyone with write access to it can move money.
+> For any deployment reachable from a network, use strong unique credentials and never expose the database port (Docker-published ports bypass `ufw`-style host firewalls).
+
 ## Versioning
 
 See also [Versioning](../../README.md#versioning).
